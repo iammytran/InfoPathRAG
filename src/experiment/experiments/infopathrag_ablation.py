@@ -266,7 +266,6 @@ def _run(
                     ),
                     root_k=args.root_k, tile_k=args.tile_k,
                     top_entry_k=getattr(args, "top_entry_k", 70),
-                    top_fact_k=variant_final_k[variant],
                     path_weights=variant_weights,
                     normalization=args.normalization,
                     missing_path_policy=args.missing_path_policy,

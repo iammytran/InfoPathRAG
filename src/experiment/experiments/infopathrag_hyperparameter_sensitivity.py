@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import logging
 import os
 from itertools import product
 from pathlib import Path
@@ -35,6 +36,7 @@ DEFAULT_WEIGHTS = {
 TOP_K_VALUES = (2, 4, 8, 16, 32, 64, 128, 256, 512)
 
 NORMALIZATIONS = ("raw", "query_zscore")
+LOGGER = logging.getLogger("infopathrag_ablation")
 
 
 def _parser(
@@ -328,9 +330,28 @@ def run_experiments(
         retriever = _make_retriever(
             base_args.root_k, base_args.tile_k, base_args.final_k
         )
-        for name, root_k, tile_k, final_k in _topk_configurations():
+        configurations = _topk_configurations()
+        LOGGER.info(
+            "Starting top-k grid search configurations=%d normalizations=%s",
+            len(configurations),
+            normalizations,
+        )
+        for index, (name, root_k, tile_k, final_k) in enumerate(
+            configurations, start=1
+        ):
             base_results = None
             for normalization in normalizations:
+                LOGGER.info(
+                    "Starting top-k configuration=%d/%d name=%s "
+                    "root_k=%d tile_k=%d final_k=%d normalization=%s",
+                    index,
+                    len(configurations),
+                    name,
+                    root_k,
+                    tile_k,
+                    final_k,
+                    normalization,
+                )
                 summary, base_results = _run_one(
                     base_args,
                     root_output / "topk" / normalization,
@@ -344,6 +365,20 @@ def run_experiments(
                     base_results,
                 )
                 results.append(summary)
+                LOGGER.info(
+                    "Completed top-k configuration=%d/%d name=%s "
+                    "root_k=%d tile_k=%d final_k=%d normalization=%s "
+                    "Recall@1=%.6f MRR@3=%.6f",
+                    index,
+                    len(configurations),
+                    name,
+                    root_k,
+                    tile_k,
+                    final_k,
+                    normalization,
+                    summary["Recall@1"],
+                    summary["MRR@3"],
+                )
         _write_csv(results, root_output / "topk" / "summary.csv")
         best_results = _best_topk_configurations(results)
         best_rows = [

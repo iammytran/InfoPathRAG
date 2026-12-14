@@ -267,8 +267,7 @@ def _run(
                         else "fact_only"
                     ),
                     root_k=args.root_k, tile_k=args.tile_k,
-                    top_entry_k=top_entry_k,
-                    top_fact_k=variant_final_k[variant],
+                    top_entry_k=getattr(args, "top_entry_k", 70),
                     path_weights=variant_weights,
                     normalization=args.normalization,
                     missing_path_policy=args.missing_path_policy,

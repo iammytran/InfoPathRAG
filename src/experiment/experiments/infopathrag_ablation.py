@@ -210,6 +210,7 @@ def _run(
     base_results=None,
     variants=VARIANTS,
     weights_by_variant=None,
+    write_detailed_artifacts=True,
 ):
     from src.lilac.retriever.my_retriever import MyRetriever
 
@@ -235,9 +236,10 @@ def _run(
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
     variant_final_k = {
-        variant:70 if variant == "flat_facts" else args.final_k
+        variant: args.final_k
         for variant in variants
     }
+    top_entry_k = getattr(args, "top_entry_k", None)
     if base_results is None:
         base_results = {}
         for variant in variants:
@@ -265,7 +267,7 @@ def _run(
                         else "fact_only"
                     ),
                     root_k=args.root_k, tile_k=args.tile_k,
-                    top_entry_k=getattr(args, "top_entry_k", 70),
+                    top_entry_k=top_entry_k,
                     top_fact_k=variant_final_k[variant],
                     path_weights=variant_weights,
                     normalization=args.normalization,
@@ -315,13 +317,15 @@ def _run(
                 )
         logs[variant] = rows
         all_rows.extend(rows)
-        with (output / f"path_reranking_per_query_{variant}.jsonl").open("w") as handle:
-            for row in rows:
-                handle.write(json.dumps(row) + "\n")
+        if write_detailed_artifacts:
+            with (output / f"path_reranking_per_query_{variant}.jsonl").open("w") as handle:
+                for row in rows:
+                    handle.write(json.dumps(row) + "\n")
         LOGGER.info("Finished reranking variant=%s output_rows=%d", variant, len(rows))
-    with (output / "path_reranking_per_query.jsonl").open("w") as handle:
-        for row in all_rows:
-            handle.write(json.dumps(row) + "\n")
+    if write_detailed_artifacts:
+        with (output / "path_reranking_per_query.jsonl").open("w") as handle:
+            for row in all_rows:
+                handle.write(json.dumps(row) + "\n")
     summaries = [
         _summary(
             variant,
@@ -331,6 +335,7 @@ def _run(
             {
                 "root_k": args.root_k,
                 "tile_k": args.tile_k,
+                **({"top_entry_k": top_entry_k} if top_entry_k is not None else {}),
                 "final_k": variant_final_k[variant],
             },
             "tree_only" if getattr(args, "tree_only", False) else "score_fusion",
@@ -344,12 +349,13 @@ def _run(
             ) or (1.0, 0.0, 0.0)
         ]
     ]
-    (output / "path_reranking_test_summary.json").write_text(
-        json.dumps(summaries, indent=2)
-    )
-    (output / "path_score_distributions.json").write_text(
-        json.dumps(_stats_from_paths(list(base_results.values())), indent=2)
-    )
+    if write_detailed_artifacts:
+        (output / "path_reranking_test_summary.json").write_text(
+            json.dumps(summaries, indent=2)
+        )
+        (output / "path_score_distributions.json").write_text(
+            json.dumps(_stats_from_paths(list(base_results.values())), indent=2)
+        )
     return summaries, logs, base_results
 
 
@@ -373,7 +379,6 @@ def main():
     ))
     parser.add_argument("--root-k", type=int, default=100)
     parser.add_argument("--tile-k", type=int, default=100)
-    parser.add_argument("--top-entry-k", type=int, default=70)
     parser.add_argument("--final-k", type=int, default=10)
     parser.add_argument("--normalization", choices=("raw", "query_zscore"), default="raw")
     parser.add_argument("--missing-path-policy", choices=("error", "skip"), default="error")

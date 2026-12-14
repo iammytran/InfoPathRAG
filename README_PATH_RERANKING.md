@@ -21,28 +21,29 @@ The script uses equal fact/tile/root weights by default. Pass
 
 ## Hyperparameter sensitivity
 
-Run the weight and top-k sensitivity study with both raw and query z-score
-path scores:
+The top-k study searches the full Cartesian grid of `root_k`, `tile_k`, and
+`top_entry_k` over `{2, 4, 8, 16, 32, 64, 128, 256, 512}` (729 configurations).
+`final_k` is held at 30 by default. Run it with raw path scores:
+
+```bash
+PYTHONPATH=. python3 -m src.experiment.experiments.infovqa_topk_grid_search
+```
+
+The top-k results are saved as CSV under
+`algorithm_results/InfoPathRAG/InfoVQA/topk_grid_search_raw/`, including
+`topk/summary.csv` and `topk/best_by_recall_at_1.csv`.
+
+Run the separate weight sensitivity study:
+
+```bash
+PYTHONPATH=. python3 -m src.experiment.experiments.infovqa_weights_sensitivity
+```
+
+The combined command runs both studies with raw and query z-score
+normalization:
 
 ```bash
 PYTHONPATH=. python3 -m src.experiment.experiments.infopathrag_hyperparameter_sensitivity
 ```
 
-To run the same configurations using raw scores only:
-
-```bash
-PYTHONPATH=. python3 -m src.experiment.experiments.infovqa_hyperparameter_sensitivity_raw
-```
-
-To run the same configurations using query z-score normalization only:
-
-```bash
-PYTHONPATH=. python3 -m src.experiment.experiments.infovqa_hyperparameter_sensitivity_zscore
-```
-
-The raw-only script writes to
-`algorithm_results/InfoPathRAG/InfoVQA/hyperparameter_sensitivity_raw` by
-default, while the z-score-only script writes to
-`algorithm_results/InfoPathRAG/InfoVQA/hyperparameter_sensitivity_zscore`.
-Sensitivity plots label each configuration with its actual
-`(fact, tile, root)` weights or `(root_k, tile_k, final_k)` top-k tuple.
+Use `--skip-plots` to skip PNG plots; aggregate result files remain CSV.

@@ -1,19 +1,18 @@
-"""Run InfoVQA hyperparameter sensitivity using raw path scores only.
+"""Run the combined InfoVQA weight/top-k study using raw path scores.
 
-This keeps the same weight and top-k configurations as
-``infopathrag_hyperparameter_sensitivity`` but skips query z-score reranking.
+Use the dedicated weights and grid-search modules to run either study alone.
 """
 
 from __future__ import annotations
 
 from src.experiment.experiments.infopathrag_hyperparameter_sensitivity import (
-    main as run_sensitivity,
+    run_experiments,
 )
 from src.utils.utils import REPO_ROOT
 
 
 def main() -> None:
-    run_sensitivity(
+    run_experiments(
         normalizations=("raw",),
         default_output_dir=(
             f"{REPO_ROOT}/algorithm_results/InfoPathRAG/InfoVQA/"

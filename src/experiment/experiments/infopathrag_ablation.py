@@ -210,6 +210,7 @@ def _run(
     base_results=None,
     variants=VARIANTS,
     weights_by_variant=None,
+    write_detailed_artifacts=True,
 ):
     from src.lilac.retriever.my_retriever import MyRetriever
 
@@ -314,13 +315,15 @@ def _run(
                 )
         logs[variant] = rows
         all_rows.extend(rows)
-        with (output / f"path_reranking_per_query_{variant}.jsonl").open("w") as handle:
-            for row in rows:
-                handle.write(json.dumps(row) + "\n")
+        if write_detailed_artifacts:
+            with (output / f"path_reranking_per_query_{variant}.jsonl").open("w") as handle:
+                for row in rows:
+                    handle.write(json.dumps(row) + "\n")
         LOGGER.info("Finished reranking variant=%s output_rows=%d", variant, len(rows))
-    with (output / "path_reranking_per_query.jsonl").open("w") as handle:
-        for row in all_rows:
-            handle.write(json.dumps(row) + "\n")
+    if write_detailed_artifacts:
+        with (output / "path_reranking_per_query.jsonl").open("w") as handle:
+            for row in all_rows:
+                handle.write(json.dumps(row) + "\n")
     summaries = [
         _summary(
             variant,
@@ -343,12 +346,13 @@ def _run(
             ) or (1.0, 0.0, 0.0)
         ]
     ]
-    (output / "path_reranking_test_summary.json").write_text(
-        json.dumps(summaries, indent=2)
-    )
-    (output / "path_score_distributions.json").write_text(
-        json.dumps(_stats_from_paths(list(base_results.values())), indent=2)
-    )
+    if write_detailed_artifacts:
+        (output / "path_reranking_test_summary.json").write_text(
+            json.dumps(summaries, indent=2)
+        )
+        (output / "path_score_distributions.json").write_text(
+            json.dumps(_stats_from_paths(list(base_results.values())), indent=2)
+        )
     return summaries, logs, base_results
 
 

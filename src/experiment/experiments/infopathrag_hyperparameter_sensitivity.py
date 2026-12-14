@@ -125,6 +125,7 @@ def _run_one(
         retriever=retriever,
         base_results=base_results,
         variants=("root_tile_facts",),
+        write_detailed_artifacts=False,
     )
     summary = dict(summaries[0])
     summary.update({
@@ -137,10 +138,6 @@ def _run_one(
         "top_k": [root_k, tile_k, final_k],
         "candidate_set_reused_for_configuration": reused,
     })
-    output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / f"{name}.json").write_text(
-        json.dumps(summary, indent=2), encoding="utf-8"
-    )
     return summary, base_results
 
 
@@ -236,10 +233,6 @@ def _plot_combined_results(
     plt.close(fig)
 
 
-def _write_index(results: list[dict], path: Path) -> None:
-    path.write_text(json.dumps(results, indent=2), encoding="utf-8")
-
-
 def _write_csv(results: list[dict], path: Path) -> None:
     fieldnames = list(dict.fromkeys(
         key for result in results for key in result
@@ -325,7 +318,6 @@ def run_experiments(
                     base_results,
                 )
                 results.append(summary)
-        _write_index(results, root_output / "weights" / "summary.json")
         _write_csv(results, root_output / "weights" / "summary.csv")
         all_results["weights"] = results
         if not base_args.skip_plots:
@@ -352,13 +344,8 @@ def run_experiments(
                     base_results,
                 )
                 results.append(summary)
-        _write_index(results, root_output / "topk" / "summary.json")
         _write_csv(results, root_output / "topk" / "summary.csv")
         best_results = _best_topk_configurations(results)
-        (root_output / "topk" / "best_by_recall_at_1.json").write_text(
-            json.dumps(best_results, indent=2),
-            encoding="utf-8",
-        )
         best_rows = [
             {
                 "normalization": normalization,
@@ -380,16 +367,13 @@ def run_experiments(
     ):
         _plot_combined_results(all_results, root_output, normalizations)
 
-    (root_output / "summary.json").write_text(
-        json.dumps(all_results, indent=2), encoding="utf-8"
-    )
     combined_results = [
         {"study": study, **result}
         for study, results in all_results.items()
         for result in results
     ]
     _write_csv(combined_results, root_output / "summary.csv")
-    print(json.dumps(all_results, indent=2))
+    print(f"Sensitivity results written to {root_output}")
 
 
 def main(

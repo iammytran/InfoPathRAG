@@ -22,6 +22,7 @@ class Indexer:
         self._idx2target:   Dict[str, Any]  | None      = None
         self._target2idx:   Dict[Any, int]  | None      = None
         self._faiss_index:  faiss.Index     | None      = None
+        self._gpu_resources: Any | None = None
         self._vector_dim:   int             | None      = None
         
         return 
@@ -102,45 +103,99 @@ class Indexer:
     # ───────────────────────────────
     # FAISS index creation
     # ───────────────────────────────
-    def create_index(
-        self, 
-        gpu_id: int = -1
-    ) -> None:
+    def create_index(self, gpu_id: int | list[int] = -1) -> None:
         """
-        Build an **IndexFlatIP** either on CPU or a single GPU.
+        Build an **IndexFlatIP** on CPU, one GPU, or sharded across GPUs.
 
-        gpu_id = −1 → CPU; otherwise the CUDA device ordinal.
+        gpu_id = -1 → CPU; an integer selects one GPU; a list shards the index
+        across the selected CUDA devices.
         """
         if self._embeddings is None:
             raise RuntimeError("Call load_embeddings() first.")
 
         start_time = time.time()
-
         cpu_index = faiss.IndexFlatIP(self._vector_dim)
-        if gpu_id >= 0 and torch.cuda.is_available():
-            res           = faiss.StandardGpuResources()
-            self._faiss_index = faiss.index_cpu_to_gpu(res, gpu_id, cpu_index)
-            backend = f"GPU:{gpu_id}"
+        if isinstance(gpu_id, int):
+            gpu_ids = [] if gpu_id == -1 else [gpu_id]
         else:
-            self._faiss_index = cpu_index
-            backend = "CPU"
+            gpu_ids = list(gpu_id)
+            if not gpu_ids:
+                raise ValueError("gpu_id list must contain at least one device.")
+        if any(not isinstance(device, int) or device < 0 for device in gpu_ids):
+            raise ValueError("GPU device ids must be non-negative integers.")
+        if len(set(gpu_ids)) != len(gpu_ids):
+            raise ValueError(f"GPU device ids must be unique: {gpu_ids}")
 
-        # Cast to float32 numpy for FAISS
-        # self._faiss_index.add(self._embeddings.numpy().astype("float32"))
+        if gpu_ids:
+            if not torch.cuda.is_available():
+                raise RuntimeError(
+                    f"FAISS GPU(s) {gpu_ids} requested, but PyTorch cannot access CUDA."
+                )
+            if not hasattr(faiss, "StandardGpuResources") or not hasattr(
+                faiss, "index_cpu_to_gpu"
+            ):
+                raise RuntimeError(
+                    "GPU FAISS support is unavailable in this installation "
+                    f"({faiss.__file__}). Install a GPU-enabled FAISS build."
+                )
+            if not hasattr(faiss, "get_num_gpus"):
+                raise RuntimeError(
+                    "This FAISS build does not expose GPU device discovery."
+                )
+            gpu_count = faiss.get_num_gpus()
+            invalid_gpu_ids = [device for device in gpu_ids if device >= gpu_count]
+            if invalid_gpu_ids:
+                raise RuntimeError(
+                    f"FAISS GPU(s) {invalid_gpu_ids} requested, but this FAISS "
+                    f"build reports {gpu_count} available GPU(s)."
+                )
+
         emb_for_faiss = self._embeddings
         if emb_for_faiss.dtype != torch.float32:
-            print(f"[Indexer] Casting embeddings from {emb_for_faiss.dtype} → float32 for FAISS")
+            print(
+                f"[Indexer] Casting embeddings from {emb_for_faiss.dtype} "
+                "to float32 for FAISS"
+            )
             emb_for_faiss = emb_for_faiss.to(torch.float32)
+        embeddings_np = emb_for_faiss.cpu().numpy()
 
-        # hand the (N, D) numpy array to faiss
-        self._faiss_index.add(emb_for_faiss.cpu().numpy())
-        
+        if not gpu_ids:
+            cpu_index.add(embeddings_np)
+            self._faiss_index = cpu_index
+            backend = "CPU"
+        elif len(gpu_ids) == 1:
+            self._gpu_resources = faiss.StandardGpuResources()
+            self._faiss_index = faiss.index_cpu_to_gpu(
+                self._gpu_resources, gpu_ids[0], cpu_index
+            )
+            self._faiss_index.add(embeddings_np)
+            backend = f"GPU:{gpu_ids[0]}"
+        else:
+            if not hasattr(faiss, "GpuMultipleClonerOptions") or not hasattr(
+                faiss, "index_cpu_to_gpu_multiple_py"
+            ):
+                raise RuntimeError(
+                    "This FAISS build does not support multi-GPU index sharding."
+                )
+            cpu_index.add(embeddings_np)
+            self._gpu_resources = [
+                faiss.StandardGpuResources() for _ in gpu_ids
+            ]
+            clone_options = faiss.GpuMultipleClonerOptions()
+            clone_options.shard = True
+            self._faiss_index = faiss.index_cpu_to_gpu_multiple_py(
+                self._gpu_resources,
+                cpu_index,
+                co=clone_options,
+                gpus=gpu_ids,
+            )
+            backend = f"GPU shards:{','.join(map(str, gpu_ids))}"
+
         end_time = time.time()
         print(f"[Indexer] FAISS index creation took {end_time - start_time:.2f} sec")
         print(f"[Indexer] Built {backend} IndexFlatIP "
               f"({self._embeddings.shape[0]:,} × {self._vector_dim})")
-        
-        return    
+        return
 
 
 
@@ -159,6 +214,9 @@ class Indexer:
         """
         if self._faiss_index is None:
             raise RuntimeError("Call create_index() first.")
+        search_k = min(top_k, self._faiss_index.ntotal)
+        if search_k <= 0:
+            return []
 
         # q_np = query_vec.detach().cpu().reshape(1, -1).numpy().astype("float32")
         q_np = (query_vec.detach()
@@ -167,7 +225,7 @@ class Indexer:
                   .reshape(1, -1)
                   .numpy())
 
-        dists, idxs = self._faiss_index.search(q_np, top_k)
+        dists, idxs = self._faiss_index.search(q_np, search_k)
 
         results = []
         for idx, score in zip(idxs[0], dists[0]):

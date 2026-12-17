@@ -14,8 +14,6 @@ from PIL import Image
 from src.lilac.lcg_constructor.preprocessing._caption_via_qwen_vl import (
     caption_images,
 )
-from src.models.embedder.mmembed import MMEmbed
-from src.models.embedder.sharded_runner import encode_one_corpus
 from src.utils.utils import REPO_ROOT
 
 DEFAULT_INPUT = Path(REPO_ROOT) / "datasets/InfoVQA/image_components/test"
@@ -68,29 +66,28 @@ def resolve_tile_grid(
 ) -> tuple[int, int]:
     """Calculate (rows, cols) layout tailored for infographics."""
     aspect = height / max(width, 1)
+    is_tall = aspect >= min_aspect_ratio
+    is_wide = aspect <= 1.0 / min_aspect_ratio
 
-    # 1. Trần động: nới trần x2 cho infographic siêu dài/rộng (>= 4:1 hoặc <= 1:4)
-    effective_max = max_tiles * 2 if (aspect >= 4.0 or aspect <= 0.25) else max_tiles
-
-    # 2. Số lượng tile yêu cầu dựa trên mật độ thành phần
+    # 1. Số tile yêu cầu theo mật độ thành phần
     if estimated:
         requested = max(1, math.ceil(estimated / max(min_subcomponents, 1)))
     else:
         requested = max_tiles
 
-    # 3. Chia nhánh theo tỷ lệ aspect
-    if aspect >= min_aspect_ratio:
-        # Infographic dài dọc: ép thành 1 cột
-        return min(effective_max, requested), 1
-    if aspect <= 1.0 / min_aspect_ratio:
-        # Infographic trải ngang: ép thành 1 hàng
-        return 1, min(effective_max, requested)
+    # 2. Ảnh dài dọc: 1 cột, nhiều hàng (trần x2 cho ảnh siêu dài)
+    if is_tall:
+        return min(max_tiles * 2, requested), 1
 
-    # Infographic cân đối / gần vuông
-    total = min(effective_max, requested)
-    if total <= 2:
-        return 2, 1
-    return 2, 2
+    # 3. Ảnh trải ngang: 1 hàng, nhiều cột
+    if is_wide:
+        return 1, min(max_tiles * 2, requested)
+
+    tiles = min(requested, max_tiles)
+    if tiles <= 2:
+        return 2, 1                         # 2 hàng, 1 cột
+    side = math.isqrt(tiles)                # round-down: floor(sqrt(tiles))
+    return side, side
 
 
 def _compute_positions(length: int, tile_size: int, stride: int) -> list[int]:
@@ -126,6 +123,7 @@ def prepare_tiled_inputs(
     tile_height: int | None = None,
     overlap: int = 0,
     max_tiles: int = 4,
+    min_subcomponents: int = 4,
     estimated_components_path: Path = DEFAULT_ESTIMATES,
 ) -> dict[str, Any]:
     """Tile infographics according to aspect ratio and component density."""
@@ -153,7 +151,13 @@ def prepare_tiled_inputs(
             if tile_width is not None and tile_height is not None:
                 cur_w, cur_h = tile_width, tile_height
             else:
-                rows, cols = resolve_tile_grid(width, height, max_tiles=max_tiles, estimated=estimated)
+                rows, cols = resolve_tile_grid(
+                    width,
+                    height,
+                    max_tiles=max_tiles,
+                    estimated=estimated,
+                    min_subcomponents=min_subcomponents,
+                )
                 cur_w = tile_width or math.ceil(width / cols)
                 cur_h = tile_height or math.ceil(height / rows)
 
@@ -469,6 +473,9 @@ def extract_facts_each_tile(
 
 def embed_serializations(top_path: Path, low_path: Path, facts_path: Path, output_dir: Path, num_gpus: int) -> None:
     """Encode serialized inputs using MM-Embed."""
+    from src.models.embedder.mmembed import MMEmbed
+    from src.models.embedder.sharded_runner import encode_one_corpus
+
     embedding_dir = output_dir / "MM-Embed"
     embedding_dir.mkdir(parents=True, exist_ok=True)
     for path, name, bsize in ((top_path, "image", 1), (low_path, "subimage", 4), (facts_path, "tile_fact", 4)):
@@ -549,6 +556,7 @@ def serialize_processed_assets(
     use_qwen_summaries: bool = False,
     summaries_dir: Path | None = None,
     num_gpus: int = 1,
+    filename_suffix: str = "",
 ) -> tuple[Path, Path, Path]:
     """Serialize processed tiles, originals, and facts for MM-Embed.
 
@@ -556,7 +564,7 @@ def serialize_processed_assets(
     ``tiles_after_process_dir``. Fact files are matched by the processed tile
     stem. When ``use_qwen_summaries`` is enabled, Qwen creates summaries for
     processed tiles only; original infographic summaries are read from their
-    existing summary files.
+    existing summary files. ``filename_suffix`` is added after each basename.
     """
     if not tiles_after_process_dir.is_dir():
         raise FileNotFoundError(tiles_after_process_dir)
@@ -661,9 +669,10 @@ def serialize_processed_assets(
                 },
             })
 
-    top_path = serialization_dir / "image.json"
-    low_path = serialization_dir / "subimage.json"
-    facts_path = serialization_dir / "tile_fact.json"
+    suffix = f"_{filename_suffix}" if filename_suffix else ""
+    top_path = serialization_dir / f"image{suffix}.json"
+    low_path = serialization_dir / f"subimage{suffix}.json"
+    facts_path = serialization_dir / f"tile_fact{suffix}.json"
     for path, data in ((top_path, top), (low_path, low), (facts_path, facts)):
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return top_path, low_path, facts_path
@@ -674,6 +683,7 @@ def main() -> None:
     parser.add_argument("--estimated-components", type=Path, default=DEFAULT_ESTIMATES)
     parser.add_argument("--overlap", type=int, default=0)
     parser.add_argument("--max-tiles", type=int, default=4)
+    parser.add_argument("--min-subcomponents", type=int, default=4)
     parser.add_argument("--num-gpus", type=int, default=4)
     parser.add_argument("--generate-image-summaries", action="store_true")
     parser.add_argument("--generate-tile-summaries", action="store_true")
@@ -686,6 +696,7 @@ def main() -> None:
         DEFAULT_TILES / "manifest.json",
         overlap=args.overlap,
         max_tiles=args.max_tiles,
+        min_subcomponents=args.min_subcomponents,
         estimated_components_path=args.estimated_components,
     )
 

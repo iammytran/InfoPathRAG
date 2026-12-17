@@ -4,9 +4,51 @@ import time
 import torch
 from tqdm import tqdm
 
+from src.lilac.basic_class.graph import Graph
 from src.lilac.retriever.indexer import Indexer
 from src.utils.utils import append_to_jsonl_file, artifact_subpath
 from .retriever import RUN_CONFIG_PATH, Retriever
+
+
+def _info_faiss_gpu_selection() -> int | list[int]:
+    single_gpu = os.environ.get("INFOPATHRAG_FAISS_GPU")
+    multiple_gpus = os.environ.get("INFOPATHRAG_FAISS_GPUS")
+    if single_gpu is not None and multiple_gpus is not None:
+        raise ValueError(
+            "Set only one of INFOPATHRAG_FAISS_GPU or INFOPATHRAG_FAISS_GPUS."
+        )
+    if multiple_gpus is not None:
+        try:
+            gpu_ids = [int(value.strip()) for value in multiple_gpus.split(",")]
+        except ValueError as exc:
+            raise ValueError(
+                "INFOPATHRAG_FAISS_GPUS must be a comma-separated list of "
+                "non-negative GPU ids."
+            ) from exc
+        if (
+            not gpu_ids
+            or any(gpu_id < 0 for gpu_id in gpu_ids)
+            or len(set(gpu_ids)) != len(gpu_ids)
+        ):
+            raise ValueError(
+                "INFOPATHRAG_FAISS_GPUS must contain unique, non-negative GPU ids."
+            )
+        return gpu_ids
+    if single_gpu is None:
+        return -1
+    try:
+        gpu_id = int(single_gpu)
+    except ValueError as exc:
+        raise ValueError(
+            "INFOPATHRAG_FAISS_GPU must be -1 (CPU) or a non-negative GPU id."
+        ) from exc
+    if gpu_id < -1:
+        raise ValueError(
+            "INFOPATHRAG_FAISS_GPU must be -1 (CPU) or a non-negative GPU id."
+        )
+    return gpu_id
+
+
 class MyRetriever(Retriever):
     """Retriever for hierarchical infographic root/tile/fact paths."""
 
@@ -17,30 +59,50 @@ class MyRetriever(Retriever):
         self._save_candidate_details = False
         self._infovqa_fact_to_parent = None
         self._infovqa_indexed_fact_targets = None
+        self._infovqa_root_to_facts = None
+        self._infovqa_tile_to_facts = None
+        self._infovqa_targets_by_indexer = {}
         super().__init__(config_path=config_path, cli_args=cli_args)
         self._init_infovqa_indexers()
 
+    def initiate_indexers(self):
+        if self._run_config["run_mode"] == "infopathrag":
+            self.level_to_indexer = {"top": None, "low": None, "both": None}
+            return
+        return super().initiate_indexers()
+
     def _init_infovqa_indexers(self):
         """Prepare root, tile, and fact indexes for infographic retrieval."""
-        emb_dir = artifact_subpath(
+        emb_dir = self._run_config.get("embedding_dir") or artifact_subpath(
             self._metadata_config,
             self._target_dataset,
             "embeddings_dirname",
             self._target_embedder,
         )
-        gpu_num = -1
+        gpu_selection = _info_faiss_gpu_selection()
+        if isinstance(gpu_selection, list):
+            backend = f"GPU shards:{','.join(map(str, gpu_selection))}"
+        else:
+            backend = "CPU" if gpu_selection < 0 else f"GPU:{gpu_selection}"
+        print(
+            f"[InfoPathRAG] Building FAISS indexes on {backend}",
+            flush=True,
+        )
 
+        root_name = self._run_config["top_level_embeddings"]["image"]
+        tile_name = self._run_config["low_level_embeddings"]["image"]
+        fact_name = self._run_config["low_level_embeddings"]["text"]
         root_paths = (
-            os.path.join(emb_dir, "image.pt"),
-            os.path.join(emb_dir, "image.json"),
+            os.path.join(emb_dir, f"{root_name}.pt"),
+            os.path.join(emb_dir, f"{root_name}.json"),
         )
         tile_paths = (
-            os.path.join(emb_dir, "subimage.pt"),
-            os.path.join(emb_dir, "subimage.json"),
+            os.path.join(emb_dir, f"{tile_name}.pt"),
+            os.path.join(emb_dir, f"{tile_name}.json"),
         )
         fact_paths = [
-            os.path.join(emb_dir, "tile_fact.pt"),
-            os.path.join(emb_dir, "tile_fact.json"),
+            os.path.join(emb_dir, f"{fact_name}.pt"),
+            os.path.join(emb_dir, f"{fact_name}.json"),
         ]
 
         missing_paths = [
@@ -57,29 +119,51 @@ class MyRetriever(Retriever):
 
         root_index = Indexer()
         root_index.load_embeddings([root_paths], show_progress=True)
-        root_index.create_index(gpu_id=gpu_num)
+        root_index.create_index(gpu_id=gpu_selection)
 
         tile_index = Indexer()
         tile_index.load_embeddings([tile_paths], show_progress=True)
-        tile_index.create_index(gpu_id=gpu_num)
+        tile_index.create_index(gpu_id=gpu_selection)
 
         fact_index = Indexer()
         fact_index.load_embeddings([tuple(fact_paths)], show_progress=True)
-        fact_index.create_index(gpu_id=gpu_num)
+        fact_index.create_index(gpu_id=gpu_selection)
         self.info_level_to_indexer = {
             "root": root_index,
             "tile": tile_index,
             "fact": fact_index,
         }
 
+    def initiate_graph(self):
+        manifest_path = self._run_config.get("tile_manifest")
+        if not manifest_path:
+            return super().initiate_graph()
+
+        self.graph = Graph(
+            multimodal_documents_directory=self._parsed_documents_dir,
+            images_directory=self._images_dir,
+            subimages_directory=self._subimages_dir,
+            summaries_directory=self._summaries_dir,
+        )
+        self.graph.load_tile_manifest(
+            manifest_path,
+            facts_directory=self._run_config.get("tile_facts_dir"),
+        )
+
     def _retrieve_for_run(self, qid, question_embedding, subquery_embeddings):
         if self._run_function_mode == "infopathrag":
+            params = self._run_config["parameters"]
             return self.retrieve_infopathrag(
                 qid=qid,
                 query_vec=question_embedding,
                 candidate_strategy="root_tile",
                 ranking_strategy="full_path",
-                path_weights=(1 / 3, 1 / 3, 1 / 3),
+                root_k=params.get("root_k"),
+                tile_k=params.get("tile_k"),
+                top_entry_k=params.get("top_entry_k", 70),
+                path_weights=tuple(
+                    params.get("path_weights", (1 / 3, 1 / 3, 1 / 3))
+                ),
             )
         return super()._retrieve_for_run(qid, question_embedding, subquery_embeddings)
 
@@ -112,6 +196,13 @@ class MyRetriever(Retriever):
                                 (parent, child_target)
                             )
 
+        root_to_facts = {}
+        tile_to_facts = {}
+        for fact, paths in fact_to_parent.items():
+            for root, tile in paths:
+                root_to_facts.setdefault(root, set()).add(fact)
+                tile_to_facts.setdefault(tile, set()).add(fact)
+
         # mapping the new fact index to the old index that used in tile_fact.json
         indexed_fact_targets = {}
         for indexed_target in (fact_index._idx2target or {}).values():
@@ -121,6 +212,8 @@ class MyRetriever(Retriever):
 
         self._infovqa_fact_to_parent = fact_to_parent
         self._infovqa_indexed_fact_targets = indexed_fact_targets
+        self._infovqa_root_to_facts = root_to_facts
+        self._infovqa_tile_to_facts = tile_to_facts
         print(
             "[Retriever] Prepared InfoPathRAG maps: "
             f"{len(fact_to_parent):,} facts, {len(indexed_fact_targets):,} indexed facts",
@@ -177,6 +270,20 @@ class MyRetriever(Retriever):
             and len(target) == 2
             and str(target[1]) == "i_1"
         )
+
+    @staticmethod
+    def _candidate_facts_from_selected_nodes(
+        candidate_strategy, selected_roots, selected_tiles,
+        root_to_facts, tile_to_facts,
+    ):
+        candidate_facts = set()
+        if candidate_strategy in ("root", "root_tile"):
+            for root in selected_roots:
+                candidate_facts.update(root_to_facts.get(root, ()))
+        if candidate_strategy in ("tile", "root_tile"):
+            for tile in selected_tiles:
+                candidate_facts.update(tile_to_facts.get(tile, ()))
+        return candidate_facts
 
     def retrieve_infopathrag(
         self,
@@ -243,9 +350,7 @@ class MyRetriever(Retriever):
         roots, tiles, ranked_nodes, root_scores, tile_scores = self._infovqa_selection(
             query_vec, root_k, tile_k, top_entry_k
         )
-        fact_to_parent, _ = self._get_infopathrag_maps(
-            self.info_level_to_indexer["fact"]
-        )
+        self._get_infopathrag_maps(self.info_level_to_indexer["fact"])
         selected_entries = {target for target, _ in ranked_nodes}
         selected_roots = {
             target for target in selected_entries
@@ -255,15 +360,13 @@ class MyRetriever(Retriever):
             target for target in selected_entries
             if selected_tile_mode and target in dict(tiles)
         }
-        candidate_facts = {
-            fact for fact, paths in fact_to_parent.items()
-            if any(
-                (root in selected_roots if candidate_strategy == "root" else
-                 tile in selected_tiles if candidate_strategy == "tile" else
-                 root in selected_roots or tile in selected_tiles)
-                for root, tile in paths
-            )
-        }
+        candidate_facts = self._candidate_facts_from_selected_nodes(
+            candidate_strategy,
+            selected_roots,
+            selected_tiles,
+            self._infovqa_root_to_facts,
+            self._infovqa_tile_to_facts,
+        )
         return self._retrieve_infovqa_candidate_facts(
             qid, query_vec, candidate_facts,
             list(selected_roots), list(selected_tiles), candidate_strategy,
@@ -329,8 +432,7 @@ class MyRetriever(Retriever):
             fact_values = self._normalize_values(fact_values, normalization)
         else:
             fact_values = scores
-        for fact, score in zip(facts, scores):
-            fact_score = fact_values[facts.index(fact)]
+        for fact, score, fact_score in zip(facts, scores, fact_values):
             paths = fact_to_parent.get(fact, [])
             if not paths:
                 missing_path_count += 1
@@ -590,10 +692,13 @@ class MyRetriever(Retriever):
 
     def _score_index_targets(self, indexer, targets, query_vec):
         """Score only the indexed targets required by candidate paths."""
-        indexed_targets = {}
-        for target in (indexer._idx2target or {}).values():
-            normalized = self._target_parts(target)
-            indexed_targets[normalized] = tuple(target)
+        indexed_targets = self._infovqa_targets_by_indexer.get(indexer)
+        if indexed_targets is None:
+            indexed_targets = {}
+            for target in (indexer._idx2target or {}).values():
+                normalized = self._target_parts(target)
+                indexed_targets[normalized] = tuple(target)
+            self._infovqa_targets_by_indexer[indexer] = indexed_targets
 
         targets = [target for target in targets if target in indexed_targets]
         if not targets:

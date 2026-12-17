@@ -156,7 +156,12 @@ class Retriever:
         questions_path                              = os.path.join(self._benchmark_dir, self._metadata_config["dataset_metadata"][self._target_dataset]["filename"])
         subqueries_path                             = artifact_subpath(self._metadata_config, self._target_dataset, "query_decomposition_dirname", "test", self._metadata_config["metadata_files"]["subqueries"])
 
-        emb_dir = artifact_subpath(self._metadata_config, self._target_dataset, "embeddings_dirname", self._target_embedder)
+        emb_dir = artifact_subpath(
+            self._metadata_config,
+            self._target_dataset,
+            "embeddings_dirname",
+            self._target_embedder,
+        )
 
         query_embeddings_path                       = os.path.join(emb_dir, self._metadata_config["metadata_files"]["query_embeddings"])
         query_indices_path                          = os.path.join(emb_dir, self._metadata_config["metadata_files"]["query_embeddings_index"])
@@ -190,7 +195,12 @@ class Retriever:
         }
 
         self._target_embedder = self._run_config["embedding_model"]
-        emb_dir = artifact_subpath(self._metadata_config, self._target_dataset, "embeddings_dirname", self._target_embedder)
+        emb_dir = self._run_config.get("embedding_dir") or artifact_subpath(
+            self._metadata_config,
+            self._target_dataset,
+            "embeddings_dirname",
+            self._target_embedder,
+        )
 
         top_level_pairs = [
             (os.path.join(emb_dir, self._run_config["top_level_embeddings"]["text"]  + ".pt"),

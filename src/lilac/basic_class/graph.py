@@ -194,7 +194,11 @@ class Graph:
                     if facts_path.exists():
                         with facts_path.open(encoding="utf-8") as fact_fh:
                             fact_data = json.load(fact_fh)
-                        tile_facts = fact_data.get("facts", [])
+                        tile_facts = (
+                            fact_data.get("facts", [])
+                            if isinstance(fact_data, dict)
+                            else fact_data if isinstance(fact_data, list) else []
+                        )
                 for index, fact in enumerate(tile_facts):
                     if not isinstance(fact, dict):
                         fact = {"fact": str(fact)}
@@ -243,7 +247,12 @@ class Graph:
                     facts_path = facts_directory / f"{Path(tile['filename']).stem}.json"
                     if facts_path.exists():
                         with facts_path.open(encoding="utf-8") as fact_fh:
-                            tile_facts = json.load(fact_fh).get("facts", [])
+                            fact_data = json.load(fact_fh)
+                        tile_facts = (
+                            fact_data.get("facts", [])
+                            if isinstance(fact_data, dict)
+                            else fact_data if isinstance(fact_data, list) else []
+                        )
                 # print(f"tile_facts: {tile_facts}")
                 for index, _ in enumerate(tile_facts):
                     fact_id = f"{tile_id}_f{index:04d}"

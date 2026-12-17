@@ -27,7 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 RETRIEVAL_WEIGHTS = [0.5, 0.5, 0.0]
 RETRIEVAL_TOP_K = {"root_k": 2, "tile_k": 2, "top_entry_k": 4}
 DEFAULT_INPUT = REPO_ROOT / "datasets" / "InfoVQA" / "image_components" / "test"

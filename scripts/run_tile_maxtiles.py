@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Run the tile pipeline for max_tiles=2, 4, 6, 8, and 10.
+"""Run the tile pipeline for max_tiles=2, 4, 6, 8, and 10 by default.
 
-Each run keeps min_subcomponents=4 and uses its own artifacts, cache, logs, and
-retrieval output. The existing runner performs tiling, Qwen processing,
-embedding, and retrieval, resuming completed work when rerun. Retrieval uses
-equal path weights and top-k values (2, 2, 4).
+Each run keeps min_subcomponents=4, uses the repository's estimated component
+counts, and has isolated artifacts, cache, logs, and retrieval output. The
+existing runner performs tiling, Qwen processing, embedding, and retrieval,
+resuming completed work when rerun. Retrieval uses equal path weights and
+top-k values (2, 2, 4).
 """
 from __future__ import annotations
 
@@ -34,10 +35,17 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument(
         "--run-tag",
-        default=None,
-        help="Optional suffix for isolated artifact and retrieval folders.",
+        default="estimated_full_batch",
+        help=(
+            "Suffix for isolated artifact and retrieval folders "
+            "(default: estimated_full_batch)."
+        ),
     )
-    parser.add_argument("--estimated-components", type=Path)
+    parser.add_argument(
+        "--estimated-components",
+        type=Path,
+        default=REPO_ROOT / "debug" / "estimated_components.json",
+    )
     parser.add_argument("--overlap", type=int, default=0)
     parser.add_argument("--num-gpus", type=int, default=8)
     parser.add_argument("--generate-image-summaries", action="store_true")
@@ -90,10 +98,12 @@ def main(argv: list[str] | None = None) -> None:
             str(1 / 3),
             str(1 / 3),
         ]
-        if args.estimated_components is not None:
-            command.extend(
-                ["--estimated-components", str(args.estimated_components.resolve())]
-            )
+        command.extend(
+            [
+                "--estimated-components",
+                str(args.estimated_components.resolve()),
+            ]
+        )
         if args.generate_image_summaries:
             command.append("--generate-image-summaries")
         if args.generate_tile_summaries:

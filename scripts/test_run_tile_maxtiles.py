@@ -5,7 +5,7 @@ from scripts import run_tile_maxtiles
 
 
 class TileMaxTilesRunnerTests(unittest.TestCase):
-    def test_runs_isolated_max_tile_variants_with_fixed_min_subcomponents(self):
+    def test_defaults_to_isolated_full_max_tiles_run_with_estimates(self):
         with patch.object(run_tile_maxtiles.subprocess, "run") as run:
             run_tile_maxtiles.main(["--num-gpus", "2"])
 
@@ -19,8 +19,19 @@ class TileMaxTilesRunnerTests(unittest.TestCase):
                 command[command.index("--min-subcomponents") + 1], "4"
             )
             self.assertIn(
-                f"tile_minsubcomponents_4_max_tiles_{max_tiles}",
+                f"tile_minsubcomponents_4_max_tiles_{max_tiles}_estimated_full_batch",
                 command,
+            )
+            estimates_index = command.index("--estimated-components")
+            self.assertEqual(
+                command[estimates_index + 1],
+                str(
+                    (
+                        run_tile_maxtiles.REPO_ROOT
+                        / "debug"
+                        / "estimated_components.json"
+                    ).resolve()
+                ),
             )
             self.assertIn("--retrieval-suffix", command)
             self.assertEqual(

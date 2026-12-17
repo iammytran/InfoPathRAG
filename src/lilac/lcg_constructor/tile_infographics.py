@@ -138,8 +138,22 @@ def prepare_tiled_inputs(
         if not source.is_file() or source.suffix.lower() not in VALID_IMAGE_EXTS:
             continue
 
+        source_path = source.resolve()
+        estimate_keys = [
+            str(source),
+            str(source_path),
+            source.name,
+            source.stem,
+        ]
+        try:
+            estimate_keys.insert(
+                2,
+                source_path.relative_to(Path(REPO_ROOT).resolve()).as_posix(),
+            )
+        except ValueError:
+            pass
         estimated = next(
-            (estimates[k] for k in (str(source), str(source.resolve()), source.name, source.stem) if k in estimates),
+            (estimates[key] for key in estimate_keys if key in estimates),
             None,
         )
 

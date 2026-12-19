@@ -156,6 +156,11 @@ def prepare_tiled_inputs(
             (estimates[key] for key in estimate_keys if key in estimates),
             None,
         )
+        if estimated is None:
+            raise ValueError(
+                f"No estimated component count found for {source} "
+                f"in {estimated_components_path}"
+            )
 
         with Image.open(source) as img:
             image = img.convert("RGB")

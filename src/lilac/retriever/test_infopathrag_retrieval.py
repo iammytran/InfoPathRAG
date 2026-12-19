@@ -51,5 +51,42 @@ class InfoPathRAGCandidateLookupTests(unittest.TestCase):
             self.assertEqual(actual, expected)
 
 
+class InfoPathRAGPathRerankingTests(unittest.TestCase):
+    def test_rerank_can_return_more_than_cached_top_paths(self):
+        retriever = MyRetriever.__new__(MyRetriever)
+        candidates = [
+            {
+                "fact_id": ["image-a.jpeg", "i_1_t1_f1"],
+                "tile_id": ["image-a.jpeg", "i_1_t1"],
+                "root_id": ["image-a.jpeg", "i_1"],
+                "fact_score": 0.9,
+                "tile_score": 0.2,
+                "root_score": 0.3,
+            },
+            {
+                "fact_id": ["image-b.jpeg", "i_1_t1_f1"],
+                "tile_id": ["image-b.jpeg", "i_1_t1"],
+                "root_id": ["image-b.jpeg", "i_1"],
+                "fact_score": 0.8,
+                "tile_score": 0.2,
+                "root_score": 0.3,
+            },
+        ]
+        result = retriever.rerank_infovqa_paths(
+            {
+                "candidate_paths": candidates,
+                "retrieved_paths": [{}],
+            },
+            path_weights=(1.0, 0.0, 0.0),
+            k_ret=len(candidates),
+        )
+
+        self.assertEqual(len(result["retrieved_paths"]), 2)
+        self.assertEqual(
+            [path["nodes"][0][0] for path in result["retrieved_paths"]],
+            ["image-a.jpeg", "image-b.jpeg"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

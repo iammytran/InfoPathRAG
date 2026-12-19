@@ -17,9 +17,11 @@ import json
 import logging
 import os
 import re
+import uuid
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Callable
 
 from src.experiment.experiments.infopathrag_ablation import _configure_logging, _run
 from src.lilac.retriever.my_retriever import MyRetriever
@@ -118,12 +120,27 @@ def _make_args(
     return args
 
 
-def _make_retriever(root_k: int, tile_k: int, final_k: int) -> MyRetriever:
+def _make_retriever(
+    root_k: int,
+    tile_k: int,
+    final_k: int,
+    config_path: Path | None = None,
+) -> MyRetriever:
+    run_name = (
+        f"infopathrag_topk_grid_{uuid.uuid4().hex}"
+        if config_path is not None
+        else f"infopathrag_sensitivity_root{root_k}_tile{tile_k}_final{final_k}"
+    )
     return MyRetriever(
+        **(
+            {"config_path": str(config_path)}
+            if config_path is not None
+            else {}
+        ),
         cli_args=[
             "--run_mode", "infopathrag",
             "--target_dataset", "InfoVQA",
-            "--run_name", f"infopathrag_sensitivity_root{root_k}_tile{tile_k}_final{final_k}",
+            "--run_name", run_name,
             "--force_overwrite", "True",
         ]
     )
@@ -462,9 +479,14 @@ def run_experiments(
     normalizations: tuple[str, ...] = NORMALIZATIONS,
     default_output_dir: str | None = None,
     default_mode: str = "both",
+    retriever_config_path: Path | None = None,
+    resume_log_path: Path | None = None,
+    retriever_setup: Callable[[MyRetriever], None] | None = None,
 ) -> None:
     log_path = _configure_logging()
     base_args = _parser(default_output_dir, default_mode).parse_args()
+    if resume_log_path is not None:
+        base_args.resume_log = resume_log_path
     root_output = Path(base_args.output_dir)
     root_output.mkdir(parents=True, exist_ok=True)
     all_results: dict[str, list[dict]] = {}
@@ -477,7 +499,14 @@ def run_experiments(
 
     if base_args.mode in ("weights", "both"):
         results = []
-        retriever = _make_retriever(base_args.root_k, base_args.tile_k, base_args.final_k)
+        retriever = _make_retriever(
+            base_args.root_k,
+            base_args.tile_k,
+            base_args.final_k,
+            retriever_config_path,
+        )
+        if retriever_setup is not None:
+            retriever_setup(retriever)
         base_results = None
         configurations = _weight_configurations()
         LOGGER.info(
@@ -561,8 +590,13 @@ def run_experiments(
             )
             _write_csv(results, summary_path)
         retriever = _make_retriever(
-            base_args.root_k, base_args.tile_k, base_args.final_k
+            base_args.root_k,
+            base_args.tile_k,
+            base_args.final_k,
+            retriever_config_path,
         )
+        if retriever_setup is not None:
+            retriever_setup(retriever)
         LOGGER.info(
             "Starting top-k grid search configurations=%d normalizations=%s",
             len(configurations),

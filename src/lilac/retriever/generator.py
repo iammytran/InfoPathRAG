@@ -25,7 +25,7 @@ from src.experiment.utils.constants import BenchmarkType, AlgorithmName
 from src.experiment.parser.retrieval_result_parser import parse_retrieval_results
 from src.utils.utils import (
     read_json_or_jsonl, read_yaml, ensure_output_dir, REPO_ROOT,
-    dataset_root, artifact_subpath,
+    dataset_root, artifact_subpath, input_subpath,
 )
 from src.models.mllm.qwen2_5_vl_7b import Qwen2_5_VL
 from src.lilac.prompts.prompts import (
@@ -58,6 +58,10 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--target_dataset",           type=str,   choices=["MultimodalQA","MMCoQA","WebQA","MP-DocVQA","SlideVQA","InfoVQA"], help="Which dataset to use.")
     parser.add_argument("--generation_model",         type=str,   help="Which generation model to use. (Example: Qwen2.5-VL-7B)")
     parser.add_argument("--retrieval_results_path",   type=str,   help="Path to the retrieval results (.jsonl).")
+    parser.add_argument("--tile_manifest",            type=str,   help="Tile manifest used to build the retrieval graph.")
+    parser.add_argument("--tile_facts_dir",           type=str,   help="Directory containing facts for the tile manifest.")
+    parser.add_argument("--tile_fact_serialization",  type=str,   help="Serialized tile-fact records used to build the retrieval graph.")
+    parser.add_argument("--image_summaries_dir",      type=str,   help="Directory containing original-image summaries.")
     parser.add_argument("--num_components",           type=int,   help="Number of components to use from retrieval results.")
     parser.add_argument("--num_paths",                type=int,   help="Number of retrieved paths to use.")
     parser.add_argument("--use_retrieved_paths",      action="store_true", help="Use top-k retrieved paths instead of flattened components.")
@@ -80,6 +84,14 @@ def load_config(config_path: str, cli_args: argparse.Namespace) -> Dict[str, Any
         config["generation_model"] = cli_args.generation_model
     if cli_args.retrieval_results_path is not None:
         config["retrieval_results_path"] = cli_args.retrieval_results_path
+    if cli_args.tile_manifest is not None:
+        config["tile_manifest"] = cli_args.tile_manifest
+    if cli_args.tile_facts_dir is not None:
+        config["tile_facts_dir"] = cli_args.tile_facts_dir
+    if cli_args.tile_fact_serialization is not None:
+        config["tile_fact_serialization"] = cli_args.tile_fact_serialization
+    if cli_args.image_summaries_dir is not None:
+        config["image_summaries_dir"] = cli_args.image_summaries_dir
     if cli_args.num_components is not None:
         config["num_components"] = cli_args.num_components
     if cli_args.num_paths is not None:
@@ -123,7 +135,7 @@ class Generator:
         self.run_name          = config["run_name"]
         self.target_dataset    = config["target_dataset"]
         self.generation_model  = config["generation_model"]
-        self.retrieval_results_path = "/workspace/InfoPathRAG/infovqa_path_test_root100_tile100_final70.jsonl"
+        self.retrieval_results_path = config["retrieval_results_path"]
         self.num_components    = config["num_components"]
         self.num_paths         = 1
         self.use_retrieved_paths = config.get("use_retrieved_paths", False)
@@ -133,6 +145,10 @@ class Generator:
         self.text_only         = config.get("text_only", False)
         
         self.images_subpath    = config["images_subpath"]
+        self.tile_manifest = config.get("tile_manifest")
+        self.tile_facts_dir = config.get("tile_facts_dir")
+        self.tile_fact_serialization = config.get("tile_fact_serialization")
+        self.image_summaries_dir = config.get("image_summaries_dir")
         
         root_path      = self._metadata_config["root_path"]
         algo_results   = self._metadata_config["subpath"]["algorithm_results"]
@@ -157,6 +173,85 @@ class Generator:
     # 2.1) Graph + QA loading
     # ----------------------------------------------------------------
     def _initiate_graph(self) -> Graph:
+        if self.tile_manifest:
+            summaries_dir = self.image_summaries_dir or artifact_subpath(
+                self._metadata_config,
+                self.target_dataset,
+                "image_summaries_dirname",
+                "test",
+            )
+            graph = Graph(
+                multimodal_documents_directory=artifact_subpath(
+                    self._metadata_config,
+                    self.target_dataset,
+                    "parsed_documents_dirname",
+                    "test",
+                ),
+                images_directory=input_subpath(
+                    self._metadata_config,
+                    self.target_dataset,
+                    "image_components_dirname",
+                    "test",
+                ),
+                subimages_directory=artifact_subpath(
+                    self._metadata_config,
+                    self.target_dataset,
+                    "subimage_components_dirname",
+                    "test",
+                ),
+                summaries_directory=summaries_dir,
+            )
+            if self.tile_fact_serialization:
+                fact_records = read_json_or_jsonl(
+                    self.tile_fact_serialization
+                )
+                facts_by_tile = {}
+                for record in fact_records:
+                    _, tile_filename, fact_id = record["id"]
+                    match = re.fullmatch(r"(.+)_f(\d+)", fact_id)
+                    if match is None:
+                        raise ValueError(
+                            f"Malformed serialized tile fact id: {fact_id!r}"
+                        )
+                    tile_stem = Path(tile_filename).stem
+                    fact_index = int(match.group(2))
+                    text_parts = str(record["target"].get("text", "")).split(
+                        " [SEP] ", 2
+                    )
+                    fact_text = text_parts[1] if len(text_parts) > 1 else text_parts[0]
+                    facts_by_tile.setdefault(tile_stem, []).append(
+                        (fact_index, fact_id, {"fact": fact_text})
+                    )
+
+                with tempfile.TemporaryDirectory(
+                    prefix="infovqa-tile-facts-"
+                ) as facts_temp_dir:
+                    facts_directory = Path(facts_temp_dir)
+                    for tile_stem, facts in facts_by_tile.items():
+                        facts.sort(key=lambda item: item[0])
+                        indices = [index for index, _, _ in facts]
+                        if indices != list(range(len(indices))):
+                            raise ValueError(
+                                f"Non-contiguous fact ids for tile {tile_stem!r}"
+                            )
+                        (facts_directory / f"{tile_stem}.json").write_text(
+                            json.dumps(
+                                [fact for _, _, fact in facts],
+                                ensure_ascii=False,
+                            ),
+                            encoding="utf-8",
+                        )
+                    graph.load_tile_manifest(
+                        self.tile_manifest,
+                        facts_directory=facts_directory,
+                    )
+            else:
+                graph.load_tile_manifest(
+                    self.tile_manifest,
+                    facts_directory=self.tile_facts_dir,
+                )
+            return graph
+
         graph_path = artifact_subpath(
             self._metadata_config, self.target_dataset, "component_dirname", "graph.pickle"
         )
@@ -475,6 +570,12 @@ class Generator:
         filename = original.component_obj.get("filename")
         if not filename:
             return None
+        if self.image_summaries_dir:
+            summary_path = Path(self.image_summaries_dir) / (
+                f"{Path(str(filename)).stem}.txt"
+            )
+            if summary_path.is_file():
+                return summary_path.read_text(encoding="utf-8")
         return original._get_image_summary(str(filename))
 
     def _resolve_prompt_image_path(
@@ -484,6 +585,10 @@ class Generator:
         filename = component.component_obj.get("filename")
         if not filename:
             return None
+
+        component_path = Path(str(filename))
+        if component_path.is_file():
+            return str(component_path)
 
         if component_id == "i_1":
             image_dir = Path(REPO_ROOT) / "datasets/InfoVQA/image_components/test"

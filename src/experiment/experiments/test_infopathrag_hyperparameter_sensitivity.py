@@ -3,9 +3,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from src.experiment.experiments.infopathrag_ablation import _summary
 from src.experiment.experiments.infopathrag_hyperparameter_sensitivity import (
+    TOP_K_VALUES,
+    _make_retriever,
     _resume_topk_results,
     _topk_configurations,
     _weight_configurations,
@@ -19,6 +22,30 @@ class HyperparameterSensitivityTests(unittest.TestCase):
         self.assertEqual(
             _topk_configurations((2, 2, 2)),
             [("r2_t2_e2", 2, 2, 2)],
+        )
+
+    def test_default_topk_grid_covers_all_three_parameters(self):
+        configurations = _topk_configurations()
+
+        self.assertEqual(len(configurations), len(TOP_K_VALUES) ** 3)
+        self.assertIn(("r2_t2_e4", 2, 2, 4), configurations)
+        self.assertIn(("r512_t512_e512", 512, 512, 512), configurations)
+
+    def test_custom_retriever_config_is_used_with_isolated_run_name(self):
+        config_path = Path("/tmp/grid-retriever-config.yaml")
+        with patch(
+            "src.experiment.experiments.infopathrag_hyperparameter_sensitivity.MyRetriever"
+        ) as retriever:
+            _make_retriever(2, 2, 30, config_path)
+
+        kwargs = retriever.call_args.kwargs
+        self.assertEqual(kwargs["config_path"], str(config_path))
+        self.assertIn("--run_name", kwargs["cli_args"])
+        run_name_index = kwargs["cli_args"].index("--run_name")
+        self.assertTrue(
+            kwargs["cli_args"][run_name_index + 1].startswith(
+                "infopathrag_topk_grid_"
+            )
         )
 
     def test_weight_grid_has_all_66_tenth_step_combinations(self):

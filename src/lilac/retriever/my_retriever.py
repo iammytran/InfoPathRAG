@@ -62,6 +62,8 @@ class MyRetriever(Retriever):
         self._infovqa_root_to_facts = None
         self._infovqa_tile_to_facts = None
         self._infovqa_targets_by_indexer = {}
+        self._active_infovqa_qid = None
+        self._infovqa_grid_score_cache = None
         super().__init__(config_path=config_path, cli_args=cli_args)
         self._init_infovqa_indexers()
 
@@ -299,6 +301,7 @@ class MyRetriever(Retriever):
         missing_path_policy="error",
     ):
         """Retrieve infographic paths using independent candidate and ranking strategies."""
+        self._active_infovqa_qid = str(qid)
         candidate_modes = {
             "flat": ("flat", None, None),
             "root": ("root", "root", None),
@@ -392,15 +395,24 @@ class MyRetriever(Retriever):
         )
         facts = sorted(fact for fact in candidate_facts if fact in indexed_fact_targets)
         if facts:
-            embeddings = fact_index.get_embeddings().float()
             rows = [
                 fact_index.get_vector_idx_for_target(indexed_fact_targets[fact])
                 for fact in facts
             ]
-            query = query_vec.to(embeddings.device, dtype=embeddings.dtype)
-            scores = torch.nn.functional.cosine_similarity(
-                embeddings[rows], query.unsqueeze(0), dim=1
-            ).tolist()
+            grid_cache = self._infovqa_grid_score_cache
+            score_matrices = (
+                grid_cache.get("score_matrices", {}) if grid_cache else {}
+            )
+            cached_scores = score_matrices.get(id(fact_index))
+            if cached_scores is not None:
+                query_index = grid_cache["qid_to_index"][self._active_infovqa_qid]
+                scores = cached_scores[query_index, rows].tolist()
+            else:
+                embeddings = fact_index.get_embeddings().float()
+                query = query_vec.to(embeddings.device, dtype=embeddings.dtype)
+                scores = torch.nn.functional.cosine_similarity(
+                    embeddings[rows], query.unsqueeze(0), dim=1
+                ).tolist()
         else:
             scores = []
         scored = []
@@ -425,6 +437,52 @@ class MyRetriever(Retriever):
             )
         )
         alpha, beta, gamma = self._validate_path_weights(path_weights)
+        if (
+            self._infovqa_grid_score_cache is not None
+            and path_reranking
+            and normalization == "raw"
+        ):
+            candidate_paths = []
+            for fact, fact_score in zip(facts, scores):
+                paths = fact_to_parent.get(fact, [])
+                if not paths:
+                    missing_path_count += 1
+                    if missing_path_policy == "error":
+                        raise RuntimeError(
+                            f"Missing graph path metadata for fact {fact!r}"
+                        )
+                    paths = [((fact[0], "i_1"), fact)]
+                for root, tile in paths:
+                    if root not in root_scores or tile not in tile_scores:
+                        missing_path_count += 1
+                        if missing_path_policy == "error":
+                            raise RuntimeError(
+                                f"Missing root/tile score for fact path "
+                                f"{fact!r}: root={root!r}, tile={tile!r}"
+                            )
+                        continue
+                    candidate_paths.append({
+                        "fact_id": list(fact),
+                        "tile_id": list(tile),
+                        "root_id": list(root),
+                        "fact_score": fact_score,
+                        "tile_score": tile_scores[tile],
+                        "root_score": root_scores[root],
+                    })
+            return {
+                "qid": qid,
+                "retrieved_paths": [{} for _ in range(k_ret)],
+                "candidate_strategy": candidate_strategy,
+                "candidate_facts": [list(fact) for fact in facts],
+                "candidate_roots": [list(root) for root in selected_roots],
+                "candidate_tiles": [list(tile) for tile in selected_tiles],
+                "num_candidate_facts": len(facts),
+                "path_reranking": True,
+                "path_weights": [alpha, beta, gamma],
+                "normalization": normalization,
+                "candidate_paths": candidate_paths,
+                "missing_path_count": missing_path_count,
+            }
         if path_reranking and normalization != "raw":
             fact_values = [score for score in scores]
             root_scores = self._normalize_score_map(root_scores, normalization)
@@ -538,13 +596,17 @@ class MyRetriever(Retriever):
 
     def rerank_infovqa_paths(
         self, retrieval_result, path_weights, normalization="raw",
-        missing_path_policy="error",
+        missing_path_policy="error", k_ret=None,
     ):
         """Rerank a cached MEHR candidate result without changing candidates."""
         alpha, beta, gamma = self._validate_path_weights(path_weights)
         candidates = retrieval_result.get("candidate_paths", [])
         if not candidates:
             raise RuntimeError("Cached retrieval result has no candidate_paths.")
+        if k_ret is None:
+            k_ret = len(retrieval_result["retrieved_paths"])
+        elif not isinstance(k_ret, int) or k_ret < 0:
+            raise ValueError(f"Invalid reranking output size: {k_ret!r}")
         fact_values = [float(item["fact_score"]) for item in candidates]
         tile_values = [
             None if item["tile_score"] is None else float(item["tile_score"])
@@ -601,7 +663,6 @@ class MyRetriever(Retriever):
             ),
             reverse=True,
         )
-        k_ret = len(retrieval_result["retrieved_paths"])
         paths = [{
             "nodes": [item["root_id"], item["tile_id"], item["fact_id"]],
             "edges": [
@@ -704,6 +765,20 @@ class MyRetriever(Retriever):
         if not targets:
             return {}
 
+        grid_cache = self._infovqa_grid_score_cache
+        score_matrices = (
+            grid_cache.get("score_matrices", {}) if grid_cache else {}
+        )
+        cached_scores = score_matrices.get(id(indexer))
+        if cached_scores is not None:
+            query_index = grid_cache["qid_to_index"][self._active_infovqa_qid]
+            rows = [
+                indexer.get_vector_idx_for_target(indexed_targets[target])
+                for target in targets
+            ]
+            return dict(
+                zip(targets, cached_scores[query_index, rows].tolist())
+            )
         original_targets = [indexed_targets[target] for target in targets]
         rows = [
             indexer.get_vector_idx_for_target(target)
@@ -719,25 +794,29 @@ class MyRetriever(Retriever):
     def _infovqa_selection(self, query_vec, root_k, tile_k, entry_k):
         top_index = self.info_level_to_indexer["root"]
         low_index = self.info_level_to_indexer["tile"]
-        all_roots = [
-            (self._target_parts(item["target"]), float(item["score"]))
-            for item in top_index.knn_search(
-                query_vec,
-                top_k=root_k,
-            ) if self._is_infographic_target(item["target"])
-        ]
+        grid_cache = self._infovqa_grid_score_cache
+        cached_selection = (
+            grid_cache.get("selections", {}).get(self._active_infovqa_qid)
+            if grid_cache
+            else None
+        )
+        if cached_selection is None:
+            all_roots = [
+                (self._target_parts(item["target"]), float(item["score"]))
+                for item in top_index.knn_search(query_vec, top_k=root_k)
+                if self._is_infographic_target(item["target"])
+            ]
+            all_tiles = [
+                (self._target_parts(item["target"]), float(item["score"]))
+                for item in low_index.knn_search(query_vec, top_k=tile_k)
+                if self._is_tile_target(item["target"])
+            ]
+        else:
+            all_roots = cached_selection["root"]
+            all_tiles = cached_selection["tile"]
 
-        # print(f"all_roots: {all_roots}")
-        all_tiles = [
-            (self._target_parts(item["target"]), float(item["score"]))
-            for item in low_index.knn_search(
-                query_vec,
-                top_k=tile_k,
-            ) if self._is_tile_target(item["target"])
-        ]
-        # print(f"all_tiles: {all_tiles}")
-        roots = all_roots
-        tiles = all_tiles
+        roots = all_roots[:root_k]
+        tiles = all_tiles[:tile_k]
         ranked_nodes = sorted(
             dict(roots + tiles).items(), key=lambda item: item[1], reverse=True
         )[:entry_k]

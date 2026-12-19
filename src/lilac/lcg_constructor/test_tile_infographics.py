@@ -65,6 +65,25 @@ class PrepareTiledInputsTests(unittest.TestCase):
             self.assertEqual(infographic["estimated_components"], 8)
             self.assertEqual(len(infographic["tiles"]), 4)
 
+    def test_missing_estimate_fails_instead_of_using_max_tiles(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            images_dir = root / "images"
+            images_dir.mkdir()
+            Image.new("RGB", (100, 400)).save(images_dir / "infographic.png")
+            estimates_path = root / "estimates.json"
+            estimates_path.write_text(json.dumps({}), encoding="utf-8")
+
+            with self.assertRaisesRegex(
+                ValueError, "No estimated component count found"
+            ):
+                prepare_tiled_inputs(
+                    images_dir,
+                    root / "tiles",
+                    root / "manifest.json",
+                    estimated_components_path=estimates_path,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

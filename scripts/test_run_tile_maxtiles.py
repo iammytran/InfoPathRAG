@@ -16,10 +16,10 @@ class TileMaxTilesRunnerTests(unittest.TestCase):
             self.assertEqual(command[command.index("--max-tiles") + 1], str(max_tiles))
             self.assertIn("--min-subcomponents", command)
             self.assertEqual(
-                command[command.index("--min-subcomponents") + 1], "4"
+                command[command.index("--min-subcomponents") + 1], "6"
             )
             self.assertIn(
-                f"tile_minsubcomponents_4_max_tiles_{max_tiles}_estimated_full_batch",
+                f"tile_minsubcomponents_6_max_tiles_{max_tiles}_estimated_full_batch",
                 command,
             )
             estimates_index = command.index("--estimated-components")
@@ -53,7 +53,7 @@ class TileMaxTilesRunnerTests(unittest.TestCase):
 
         command = run.call_args.args[0]
         self.assertIn(
-            "tile_minsubcomponents_4_max_tiles_4_fresh",
+            "tile_minsubcomponents_6_max_tiles_4_fresh",
             command,
         )
         self.assertTrue(run.call_args.kwargs["check"])

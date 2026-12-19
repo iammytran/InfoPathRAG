@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Run the tile pipeline for max_tiles=2, 4, 6, 8, and 10 by default.
 
-Each run keeps min_subcomponents=4, uses the repository's estimated component
-counts, and has isolated artifacts, cache, logs, and retrieval output. The
-existing runner performs tiling, Qwen processing, embedding, and retrieval,
-resuming completed work when rerun. Retrieval uses equal path weights and
-top-k values (2, 2, 4).
+Each run keeps min_subcomponents=6, uses estimated component counts from
+debug/estimated_components.json, and has isolated artifacts, cache, logs, and
+retrieval output. The existing runner performs tiling, Qwen processing,
+embedding, and retrieval, resuming completed work when rerun. Retrieval uses
+equal path weights and top-k values (2, 2, 4).
 """
 from __future__ import annotations
 
@@ -30,8 +30,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--min-subcomponents",
         type=int,
-        default=4,
-        help="Fixed component-density target for each run (default: 4).",
+        default=6,
+        help="Fixed component-density target for each run (default: 6).",
     )
     parser.add_argument(
         "--run-tag",
@@ -45,6 +45,7 @@ def main(argv: list[str] | None = None) -> None:
         "--estimated-components",
         type=Path,
         default=REPO_ROOT / "debug" / "estimated_components.json",
+        help="Estimated component counts (default: debug/estimated_components.json).",
     )
     parser.add_argument("--overlap", type=int, default=0)
     parser.add_argument("--num-gpus", type=int, default=8)

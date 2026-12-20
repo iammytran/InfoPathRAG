@@ -3,7 +3,9 @@ import os
 import json
 import re
 import argparse
-from typing import List, Union, Sequence, Dict
+import inspect
+from functools import partial
+from typing import Any, List, Union, Sequence, Dict
 
 from tqdm import tqdm
 from PIL import Image
@@ -25,6 +27,21 @@ logging.basicConfig(level=logging.INFO,
 
 MODALITY_AGNOSTIC_MMEMBED_RETRIEVAL_INSTRUCTION = "Retrieve passage, table or image (maybe with a caption) that provides an answer to the given query."
 MMEMBED_PATH = f"{REPO_ROOT}/models/MM-Embed"
+
+
+def _patch_pack_image_features_api(model: Any) -> bool:
+    pack_image_features = model.pack_image_features
+    parameter = inspect.signature(pack_image_features).parameters.get(
+        "vision_feature_select_strategy"
+    )
+    if parameter is None or parameter.default is not inspect.Parameter.empty:
+        return False
+
+    model.pack_image_features = partial(
+        pack_image_features,
+        vision_feature_select_strategy=model.config.vision_feature_select_strategy,
+    )
+    return True
 
 
 
@@ -58,6 +75,7 @@ class MMEmbed(Embedder):
             trust_remote_code = True,
             torch_dtype = torch.float16,
         )
+        _patch_pack_image_features_api(self.model)
         self.model.to(device)
         self.model.eval()
         print("Model loaded successfully.")
@@ -362,13 +380,24 @@ class MMEmbed(Embedder):
                             logging.error(f"Nội dung dòng lỗi: {single_input}")
                             logging.error(f"Chi tiết lỗi: {single_error}")
                             logging.info("-" * 60)
-                            
-                            # Tạo vector 0 phòng hờ RIÊNG cho dòng lỗi này thôi, không làm ảnh hưởng dòng khác
-                            zero_emb = torch.zeros((1, 4096), dtype=torch.float32).to('cuda:0')
-                            backfill_embeddings.append(zero_emb)
+                            raise RuntimeError(
+                                f"MM-Embed failed to encode corpus row {actual_index}"
+                            ) from single_error
                     embeddings = torch.cat(backfill_embeddings, dim=0)
                     
                 embeddings = embeddings.cpu()
+                if not torch.isfinite(embeddings).all():
+                    raise RuntimeError(
+                        f"MM-Embed returned non-finite embeddings for batch starting at {i}"
+                    )
+                zero_rows = torch.linalg.vector_norm(
+                    embeddings.float(), dim=1
+                ) == 0
+                if zero_rows.any():
+                    raise RuntimeError(
+                        f"MM-Embed returned {int(zero_rows.sum())} zero embeddings "
+                        f"in batch starting at {i}"
+                    )
                 all_embeddings.append(embeddings)
 
             # 🧹 Giải phóng RAM của ảnh PIL ngay sau khi batch hoàn thành
